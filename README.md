@@ -14,7 +14,28 @@ py -3.12 -m venv .venv
 
 Der Schnelltest verwendet das mitgelieferte Warmlicht-Modell und ein vorhandenes Foto. Die Ausgabe liegt unter `runs/`. Mit `source=0` lässt sich stattdessen die erste Laptop-Kamera verwenden; Kameraindex und Bildausschnitt an der Uni prüfen. Beide Varianten laufen ohne Robotersteuerung.
 
-Für die bestehende Steuerung zusätzlich `pyserial`, `PyQt5` und `psycopg2-binary` installieren (`pymssql` für `robot_gleitschiene.py`). Sie benötigt die Zugangsdaten der Anlage und das separate Zielbehälter-Modell unter `D:\train4\weights\best.pt` (siehe `YOLO_WEIGHTS` in `skripte/main.py`). `main.py` bewegt die Arme bereits beim Start.
+## Uni-Anlage mit dem Laptop starten
+
+1. Im Projektordner eine Python-3.12-Umgebung anlegen und die Steuerungsabhängigkeiten installieren:
+
+   ```powershell
+   py -3.12 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements-robot.txt
+   ```
+
+2. Das **Zielbehälter-Modell** (`D:\train4\weights\best.pt` auf dem bisherigen Anlagen-PC) auf den Laptop kopieren. Für einen abweichenden Speicherort vor dem Start `ROBOSIM_YOLO_WEIGHTS` setzen. Das mitgelieferte Warmlicht-Modell erkennt Würfel und ist hierfür ungeeignet.
+3. Die PostgreSQL-Verbindung einrichten. Standard: `localhost:5431`, Datenbank `robosim`, Benutzer `postgres`. Falls die Datenbank auf dem Anlagen-PC bleibt, dessen erreichbaren Host mit `PGHOST` setzen. Bei Bedarf `PGPORT`, `PGDATABASE` und `PGUSER` setzen. Das Passwort in `skripte/db_config.local.json` hinterlegen (Format siehe unten).
+4. Im Geräte-Manager die Anschlüsse prüfen: Hauptarm mit Förderband `COM3`, Sortierarm `COM4`. Die Kameraindizes sind `0` fürs Band, `1` für die Zielbehälter und `2` fürs Spielfeld. Falls Windows die Geräte anders zuordnet, die Einträge in `skripte/main.py` vor dem Start anpassen.
+5. Bei freier Anlage die Steuerung starten. Sie bewegt beide Arme beim Start und verarbeitet anschließend offene `Feld_X`-Aufträge aus der Datenbank:
+
+   ```powershell
+   # Beispielpfade für einen Laptop ohne das ursprüngliche D:-Verzeichnis:
+   $env:ROBOSIM_YOLO_WEIGHTS = 'C:\RoboSim\weights\best.pt'
+   $env:ROBOSIM_GRID_IMAGE_DIR = Join-Path (Get-Location) 'runs\grid'
+   .\.venv\Scripts\python.exe skripte\main.py
+   ```
+
+   Aufträge wie gewohnt über die Anlagenoberfläche auslösen. Für das separate Skript `robot_gleitschiene.py` wird zusätzlich `pymssql` benötigt.
 
 ## Fotos machen und beschriften
 

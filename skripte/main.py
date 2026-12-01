@@ -14,10 +14,10 @@ from db_config import DB_PASSWORD
 # ===============================================================================
 
 # PostgreSQL
-DB_HOST = "localhost"
-DB_PORT = 5431
-DB_NAME = "robosim"
-DB_USER = "postgres"
+DB_HOST = os.getenv("PGHOST", "localhost")
+DB_PORT = os.getenv("PGPORT", "5431")
+DB_NAME = os.getenv("PGDATABASE", "robosim")
+DB_USER = os.getenv("PGUSER", "postgres")
 
 # DB Polling
 DB_POLL_INTERVAL = 2
@@ -53,7 +53,7 @@ CONTAINER_MIN_CONF = 0.85
 
 # YOLO Kamera
 YOLO_SOURCE = 1
-YOLO_WEIGHTS = r"d:/train4/weights/best.pt"
+YOLO_WEIGHTS = os.getenv("ROBOSIM_YOLO_WEIGHTS", r"d:/train4/weights/best.pt")
 
 # Grid-Kamera (Bild vom Spielfeld)
 GRID_CAMERA_INDEX = 2
@@ -61,7 +61,7 @@ GRID_CAMERA_WIDTH = 800
 GRID_CAMERA_HEIGHT = 600
 GRID_TILE_W = 200
 GRID_TILE_H = 200
-GRID_IMAGE_DIR = r"C:\Users\robosim\Models\RoboSim_LNDTv42_42_6\images"
+GRID_IMAGE_DIR = os.getenv("ROBOSIM_GRID_IMAGE_DIR", r"C:\Users\robosim\Models\RoboSim_LNDTv42_42_6\images")
 
 # Wuerfel-Erkennung am Bandende (Quelle 0, 640x480)
 # Der Wuerfel faehrt im Bild von links nach rechts.
@@ -120,7 +120,7 @@ def connectsql():
     try:
         return psycopg2.connect(
             host=DB_HOST, port=DB_PORT, dbname=DB_NAME,
-            user=DB_USER, password=DB_PASSWORD
+            user=DB_USER, password=DB_PASSWORD, connect_timeout=5
         )
     except Exception as e:
         print(f"[DB] Verbindung fehlgeschlagen: {e}")
@@ -130,7 +130,7 @@ def connectsql():
 def init_db():
     conn = connectsql()
     if not conn:
-        return
+        raise RuntimeError("Keine Verbindung zur RoboSim-Datenbank")
     cur = conn.cursor()
     cur.execute("""
         CREATE TABLE IF NOT EXISTS container_order (
@@ -361,12 +361,7 @@ def _norm_offset_xy(box_xywh, w, h):
 
 
 def yolo_thread():
-    global status, _yolo_model, yolo_detections
-    if not YOLO_AVAILABLE:
-        return
-
-    print(f"[YOLO] Lade Model: {YOLO_WEIGHTS}")
-    _yolo_model = YOLO(YOLO_WEIGHTS)
+    global yolo_detections
     print(f"[YOLO] Starte Stream von Source {YOLO_SOURCE}")
 
     for r in _yolo_model.predict(
@@ -843,32 +838,43 @@ def cleanup():
 # MAIN
 # ===============================================================================
 def main():
-    global dexarm, dexarm2, status
+    global dexarm, dexarm2, _yolo_model
 
     print("=" * 70)
     print(" RoboSim - Vereinigtes Steuerungsskript")
     print("=" * 70)
 
+    if not YOLO_AVAILABLE:
+        raise RuntimeError("Ultralytics und PyTorch werden für die Zielbehälter-Erkennung benötigt.")
+    if not os.path.isfile(YOLO_WEIGHTS):
+        raise FileNotFoundError(f"Zielbehälter-Modell fehlt: {YOLO_WEIGHTS} (ROBOSIM_YOLO_WEIGHTS)")
+    print(f"[YOLO] Lade Modell: {YOLO_WEIGHTS}")
+    _yolo_model = YOLO(YOLO_WEIGHTS)
+    container_classes = {f"container_{color}" for color in BAND_COLORS}
+    if container_classes.isdisjoint(_yolo_model.names.values()):
+        raise ValueError("Das Modell enthält keine unterstützten Zielbehälter-Klassen (container_*).")
+
     print("\n[INIT] Datenbank...")
     init_db()
+
+    print("[INIT] HSV-Kamera (Source 0)...")
+    video.open(0, 640, 480)
+    if not video.status:
+        raise RuntimeError("Bandkamera (Source 0) konnte nicht geöffnet werden.")
 
     print("[INIT] Roboterarme...")
     dexarm = Dexarm(port="COM3")
     dexarm2 = Dexarm(port="COM4")
-
-    print("[INIT] HSV-Kamera (Source 0)...")
-    video.open(0, 640, 480)
 
     print("[INIT] Startposition...")
     dexarm2.move_to(0, 330, 60, -250)
     dexarm.move_to(0, 315, 80, 0)
     time.sleep(0.1)
 
-    if YOLO_AVAILABLE:
-        print("[INIT] Starte YOLO...")
-        threading.Thread(target=yolo_thread, daemon=True).start()
-        time.sleep(3)
-        print("[INIT] YOLO laeuft")
+    print("[INIT] Starte YOLO...")
+    threading.Thread(target=yolo_thread, daemon=True).start()
+    time.sleep(3)
+    print("[INIT] YOLO laeuft")
 
     print("[INIT] Grid-Snapshot (Initialzustand)...")
     update_grid_snapshot()
@@ -906,3 +912,4 @@ if __name__ == "__main__":
         import traceback
         traceback.print_exc()
         cleanup()
+        sys.exit(1)

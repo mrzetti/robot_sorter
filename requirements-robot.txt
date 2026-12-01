@@ -1,0 +1,4 @@
+ultralytics==8.4.217
+pyserial
+PyQt5
+psycopg2-binary
