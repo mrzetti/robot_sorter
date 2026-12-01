@@ -135,4 +135,4 @@ Die Anschlüsse, Kameranummern und lokalen Datenbankparameter der Uni-Anlage sin
 
 `external_db` wird nur für die externe Datenbank in `robot_gleitschiene.py` benötigt. Für die Dataset-Werkzeuge wird die Uni-Steuerung nicht gestartet.
 
-Die Aufnahmebilder, bestätigten Labels und das Warmlicht-Referenzgewicht sind im Repository. Virtuelle Umgebung, weitere Modellgewichte und generierte YOLO-Exporte bleiben lokal. Neue Exporte lassen sich mit `vision/dataset.py` erstellen.
+Die Aufnahmebilder, bestätigten Labels und die besten Gewichte der vier Würfel-Pilotläufe (`training/*/weights/best.pt`) sind im Repository. Virtuelle Umgebung, heruntergeladene Startgewichte, `last.pt` und generierte YOLO-Exporte bleiben lokal. Neue Exporte lassen sich mit `vision/dataset.py` erstellen.

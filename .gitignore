@@ -12,5 +12,5 @@ __pycache__/
 *.seg-draft
 *.cache
 /training/**/weights/*
-!/training/pilot-v3-warmlicht/weights/best.pt
+!/training/**/weights/best.pt
 /runs/
