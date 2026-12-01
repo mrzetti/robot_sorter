@@ -1,0 +1,9 @@
+﻿schwelle,soll,erkannt,konfidenz,maskenueberlappung
+0.4,cube_red,cube_red,0.8551,0.942
+0.4,cube_yellow,cube_yellow,0.5622,0.9432
+0.4,cube_green,cube_green,0.6708,0.9454
+0.4,cube_blue,cube_blue,0.9697,0.9099
+0.15,cube_red,cube_red,0.8551,0.942
+0.15,cube_yellow,cube_yellow,0.5622,0.9432
+0.15,cube_green,cube_green,0.6708,0.9454
+0.15,cube_blue,cube_blue,0.9697,0.9099

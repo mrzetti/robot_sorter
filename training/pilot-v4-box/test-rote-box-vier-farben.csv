@@ -1,0 +1,14 @@
+﻿modell,soll,erkannt,konfidenz,maskenueberlappung
+pilot-v3-warmlicht,cube_red,cube_red,0.655,0.8945
+pilot-v3-warmlicht,cube_yellow,cube_yellow,0.9657,0.8919
+pilot-v3-warmlicht,cube_green,cube_green,0.8972,0.8685
+pilot-v3-warmlicht,cube_blue,cube_blue,0.9251,0.942
+pilot-v3-warmlicht,,cube_yellow,0.9452,
+pilot-v3-warmlicht,,cube_red,0.7787,
+pilot-v3-warmlicht,,cube_red,0.5914,
+pilot-v4-box,cube_red,cube_red,0.9061,0.8945
+pilot-v4-box,cube_yellow,cube_yellow,0.8502,0.9289
+pilot-v4-box,cube_green,cube_green,0.8846,0.8996
+pilot-v4-box,cube_blue,cube_blue,0.905,0.9548
+pilot-v4-box,,cube_yellow,0.7014,
+pilot-v4-box,,cube_red,0.5179,

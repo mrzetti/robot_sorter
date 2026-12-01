@@ -1,0 +1,7 @@
+﻿modell,bild,richtige_farbe,falsche_farbe,fehlt,zusaetzliche_masken,farbfehler
+Basis,zuhause-figuren-zwei__20261124-152111-40c39301.jpg,4,0,0,0,
+Basis,zuhause-vier-farben__20261124-144955-cffc3dde.jpg,3,1,0,0,cube_green -> cube_blue
+Pilot 1,zuhause-figuren-zwei__20261124-152111-40c39301.jpg,2,2,0,10,cube_green -> cube_yellow; cube_yellow -> cube_red
+Pilot 1,zuhause-vier-farben__20261124-144955-cffc3dde.jpg,2,2,0,6,cube_green -> cube_yellow; cube_yellow -> cube_red
+Pilot 2,zuhause-figuren-zwei__20261124-152111-40c39301.jpg,4,0,0,1,
+Pilot 2,zuhause-vier-farben__20261124-144955-cffc3dde.jpg,4,0,0,1,

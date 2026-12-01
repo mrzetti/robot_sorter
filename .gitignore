@@ -1,0 +1,16 @@
+/.venv/
+__pycache__/
+*.py[cod]
+
+/skripte/db_config.local.json
+/skripte/runs/
+
+/datensatz/modelle/
+/datensatz/yolo-*/
+/datensatz/aufnahmen/**/aussortiert/
+*.draft
+*.seg-draft
+*.cache
+/training/**/weights/*
+!/training/pilot-v3-warmlicht/weights/best.pt
+/runs/

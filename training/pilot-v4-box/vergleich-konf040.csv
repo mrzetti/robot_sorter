@@ -1,0 +1,15 @@
+﻿modell,split,bild,schwelle,richtige_farbe,falsche_farbe,fehlt,zusaetzliche_masken,uebersehen,farbfehler,fehlalarme
+Pilot 3,val,zuhause-figuren-zwei__20261124-152111-40c39301.jpg,0.4,4,0,0,0,,,
+Pilot 3,val,zuhause-vier-farben__20261124-144955-cffc3dde.jpg,0.4,4,0,0,0,,,
+Pilot 3,test,zuhause-figuren-ohne-wuerfel__20261124-152912-60e8080a.jpg,0.4,0,0,0,0,,,
+Pilot 3,test,zuhause-rote-box__20261124-160440-rote-box.jpg,0.4,8,0,2,2,"cube_yellow, cube_green",,"cube_yellow (0.81), cube_red (0.44)"
+Pilot 3,test,zuhause-warmes-licht__20261124-153712-b99ad7fb.jpg,0.4,4,0,0,0,,,
+Pilot 3,test,zuhause-warmes-licht__20261124-1541-freie-konturen.jpg,0.4,4,0,0,0,,,
+Pilot 3,test,zuhause-warmes-licht__20261124-154515-02db596c.jpg,0.4,4,0,0,0,,,
+Pilot 4,val,zuhause-figuren-zwei__20261124-152111-40c39301.jpg,0.4,4,0,0,0,,,
+Pilot 4,val,zuhause-vier-farben__20261124-144955-cffc3dde.jpg,0.4,4,0,0,0,,,
+Pilot 4,test,zuhause-figuren-ohne-wuerfel__20261124-152912-60e8080a.jpg,0.4,0,0,0,0,,,
+Pilot 4,test,zuhause-rote-box__20261124-160440-rote-box.jpg,0.4,7,0,3,1,"cube_yellow, cube_green, cube_blue",,cube_yellow (0.44)
+Pilot 4,test,zuhause-warmes-licht__20261124-153712-b99ad7fb.jpg,0.4,3,0,1,0,cube_green,,
+Pilot 4,test,zuhause-warmes-licht__20261124-1541-freie-konturen.jpg,0.4,4,0,0,0,,,
+Pilot 4,test,zuhause-warmes-licht__20261124-154515-02db596c.jpg,0.4,4,0,0,1,,,cube_blue (0.45)
