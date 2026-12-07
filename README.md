@@ -2,40 +2,47 @@
 
 Mit der UGREEN-Kamera fotografieren wir lose Würfel im Arbeitsbereich. **YOLOE-26n-seg** soll jeden Würfel mit einer eigenen Maske umranden und seine Farbe erkennen. Aufnahme, Beschriftung und Training laufen lokal unter Windows.
 
-## Schnelltest auf dem Uni-Laptop
+## Teststand vom USB-Stick
 
-Nach dem Klonen im Projektordner in PowerShell ausführen (Python 3.12 vorausgesetzt):
+Den Projektordner inklusive `training/pilot-v3-warmlicht/weights/best.pt` auf den USB-Stick kopieren und auf dem Anlagen-PC **`Start-Teststand.cmd`** doppelklicken. Der Start funktioniert auch bei einem anderen Laufwerksbuchstaben oder einem Ordnernamen mit Leerzeichen. Eine `.venv` muss nicht mitkopiert werden: Das Skript nutzt Python 3.11 und legt die Umgebung einmalig unter `%LOCALAPPDATA%\RobotSorter\venv` an. Beim ersten Start werden die Pakete aus `requirements-robot.txt` heruntergeladen; danach wird die lokale Umgebung wiederverwendet.
 
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install ultralytics==8.4.217
-.\.venv\Scripts\yolo.exe predict model=training/pilot-v3-warmlicht/weights/best.pt source=datensatz/aufnahmen/val/zuhause-vier-farben imgsz=640 conf=0.40 device=cpu save=True
+Falls die Umgebung vom letzten Test noch auf dem Anlagen-PC liegt, lässt sich die Oberfläche auch ohne erneute Installation starten. Dazu vom Projektordner auf dem Stick in CMD ausführen:
+
+```bat
+"%USERPROFILE%\Models\robot_sorter\.venv\Scripts\python.exe" skripte\bench_ui.py
 ```
 
-Der Schnelltest verwendet das mitgelieferte Warmlicht-Modell und ein vorhandenes Foto. Die Ausgabe liegt unter `runs/`. Mit `source=0` lässt sich stattdessen die erste Laptop-Kamera verwenden; Kameraindex und Bildausschnitt an der Uni prüfen. Beide Varianten laufen ohne Robotersteuerung.
+- **Würfelvorschau** zeigt das Kamerabild mit Masken. Index **1** war beim Test die richtige Kamera. Die Einstellung gilt nur für die Vorschau. Beenden mit **Stopp** oder `q` im Kamerafenster.
+- **Datenbank prüfen** testet Host, Port und Anmeldung an der RoboSim-Datenbank. Der Test ändert keine Tabellen und öffnet keine Geräte. Beim letzten Lauf wurde die Verbindung zu `localhost:5431` abgelehnt. Auf dem Anlagen-PC in PowerShell mit `Get-Service *postgres*` den Dienststatus prüfen. Den tatsächlich konfigurierten Host und Port der bestehenden RoboSim-Datenbank in der Oberfläche eintragen; mit `Test-NetConnection localhost -Port 5431` lässt sich der bisherige Endpunkt prüfen.
+- **Steuerung starten** startet die vorhandene Anlagensteuerung nach Bestätigung. Sie bewegt die Arme beim Start. **Stopp** lässt einen begonnenen Auftrag fertiglaufen und beendet dann die Steuerung; er ersetzt den Not-Aus der Anlage nicht.
 
-## Uni-Anlage mit dem Laptop starten
+Der letzte Prüfstandslauf steht in [`cmd output.txt`](cmd%20output.txt). Python 3.11 und die Paketinstallation funktionierten. `yolo.exe` erkannte vier Farben auf dem Prüffoto und Würfel im Livebild von Kamera 1. Die `KeyboardInterrupt`-Meldungen kamen vom Abbruch mit Strg+C. Der ungenutzte `yaml`-Import wurde entfernt. Der letzte Start erreichte die Datenbankprüfung und brach dort ab, bevor die Arme initialisiert wurden.
 
-1. Im Projektordner eine Python-3.12-Umgebung anlegen und die Steuerungsabhängigkeiten installieren:
+### Anlagensteuerung einrichten
 
-   ```powershell
-   py -3.12 -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install -r requirements-robot.txt
-   ```
+1. Die Steuerung benötigt ein **Zielbehälter-Modell** mit `container_*`-Klassen. Standard ist `D:\train4\weights\best.pt`. Bei einem anderen Speicherort den Pfad im Feld **Zielbehälter-Modell** eintragen oder `ROBOSIM_YOLO_WEIGHTS` setzen. Ein relativer Pfad beginnt im Projektordner. Die mitgelieferten `cube_*`-Pilotmodelle sind für die separate Würfelvorschau.
+2. PostgreSQL-Standardwerte: `localhost:5431`, Datenbank `robosim`, Benutzer `postgres`. Falls nötig `PGDATABASE` und `PGUSER` vor dem Öffnen der Oberfläche setzen. Das Passwort lokal in `skripte/db_config.local.json` hinterlegen (Format siehe unten).
+3. Im Geräte-Manager die Anschlüsse prüfen: Hauptarm mit Förderband `COM3`, Sortierarm `COM4`. Die Steuerung verwendet Index `0` fürs Band, `1` für die Zielbehälter und `2` fürs Spielfeld. Falls Windows die Geräte anders zuordnet, die Einträge in `skripte/main.py` vor dem Start anpassen.
 
-2. Die bestehende Steuerung erwartet ein **Zielbehälter-Modell** mit `container_*`-Klassen. `D:\train4\weights\best.pt` ist der im Skript hinterlegte Standardpfad; das zugehörige Modell liegt nicht im Repository. Wenn ein kompatibles Modell vorliegt, dessen Pfad in `ROBOSIM_YOLO_WEIGHTS` setzen. Die mitgelieferten Pilotmodelle erkennen Würfel (`cube_*`).
-3. Die PostgreSQL-Verbindung einrichten. Standard: `localhost:5431`, Datenbank `robosim`, Benutzer `postgres`. Läuft PostgreSQL auf einem anderen Rechner, dessen erreichbaren Host mit `PGHOST` setzen. Bei Bedarf `PGPORT`, `PGDATABASE` und `PGUSER` setzen. Das Passwort in `skripte/db_config.local.json` hinterlegen (Format siehe unten).
-4. Im Geräte-Manager die Anschlüsse prüfen: Hauptarm mit Förderband `COM3`, Sortierarm `COM4`. Die Kameraindizes sind `0` fürs Band, `1` für die Zielbehälter und `2` fürs Spielfeld. Falls Windows die Geräte anders zuordnet, die Einträge in `skripte/main.py` vor dem Start anpassen.
-5. Bei freier Anlage die Steuerung starten. Sie bewegt beide Arme beim Start und verarbeitet anschließend offene `Feld_X`-Aufträge aus der Datenbank:
+Aufträge wie gewohnt über die Anlagenoberfläche auslösen. Für das separate Skript `robot_gleitschiene.py` wird zusätzlich `pymssql` benötigt.
 
-   ```powershell
-   # Beispielpfade für einen Laptop ohne das ursprüngliche D:-Verzeichnis:
-   $env:ROBOSIM_YOLO_WEIGHTS = 'C:\RoboSim\weights\best.pt'
-   $env:ROBOSIM_GRID_IMAGE_DIR = Join-Path (Get-Location) 'runs\grid'
-   .\.venv\Scripts\python.exe skripte\main.py
-   ```
+### Alternativ in CMD
 
-   Aufträge wie gewohnt über die Anlagenoberfläche auslösen. Für das separate Skript `robot_gleitschiene.py` wird zusätzlich `pymssql` benötigt.
+Im Projektordner die nach `Start-Teststand.cmd` eingerichtete Umgebung verwenden:
+
+```bat
+set "ROBOT_PY=%LOCALAPPDATA%\RobotSorter\venv\Scripts\python.exe"
+"%ROBOT_PY%" skripte\db_config.py
+"%ROBOT_PY%" vision\preview.py --camera 1
+```
+
+Für einen Test ohne Kamera und ohne Anlagensteuerung:
+
+```bat
+"%LOCALAPPDATA%\RobotSorter\venv\Scripts\yolo.exe" predict model=training/pilot-v3-warmlicht/weights/best.pt source=datensatz/aufnahmen/val/zuhause-vier-farben imgsz=640 conf=0.40 device=cpu save=True
+```
+
+Für den direkten Start der Steuerung `"%ROBOT_PY%" skripte\main.py` verwenden. Wenn der Standardpfad der Anlagenoberfläche auf dem PC fehlt, lässt sich der Zielordner der Spielfeldbilder vor dem Start mit `set "ROBOSIM_GRID_IMAGE_DIR=runs\grid"` auf den Projektordner umstellen.
 
 ## Fotos machen und beschriften
 

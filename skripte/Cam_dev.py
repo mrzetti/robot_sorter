@@ -38,62 +38,53 @@ class Cam_dev():
                             -9.0276848603826498e-01 ])  
 
 
-    def __init__(self):
+    def __init__(self, *, scan=True):
+        self.cap = None
+        if scan:
+            self.scan()
 
-        self.scan()
-
-        pass
-    
-
-    def open(self,dev_id,cap_w,cap_h):
+    def open(self, dev_id, cap_w, cap_h):
+        self.close()
         self.cap = cv2.VideoCapture(dev_id)
-
-        if self.cap.isOpened():
-
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
-            self.status = True
-
-        else:
-            print("open fail")  
-        pass
-
-
+        if not self.cap.isOpened():
+            self.close()
+            print(f"Kamera {dev_id} konnte nicht geöffnet werden.")
+            return
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
+        self.status = True
 
     def scan(self):
         self.dev_list = []
-        num = 0
-        for i in range(10):
+        for index in range(10):
+            temp_cap = cv2.VideoCapture()
             try:
-                temp_cap = cv2.VideoCapture(i)
-                if temp_cap.isOpened():
-                    self.dev_list.append(str(num))
-                    num = num + 1
-                    temp_cap.release()
-            except:
+                if temp_cap.open(index):
+                    self.dev_list.append(str(index))
+            except cv2.error:
                 pass
+            finally:
+                temp_cap.release()
 
-        print("dev"+str(self.dev_list))
+        print(f"dev{self.dev_list}")
         return self.dev_list
-        pass
-
 
     def close(self):
-        self.cap.release()
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
         self.status = False
-     
-        pass
 
-    ''' img_type : 0  '''
-    ''' img_type : 1  '''
-    def get_img(self,img_type):
-        if img_type==0:
-            ret, img = self.cap.read()
-        elif img_type==1:
-            ret, img = self.cap.read()
-            img = cv2.undistort(img, self.cameraMatrix, self.distCoeffs, None)
+    def get_img(self, img_type):
+        """Kamerabild lesen, mit Entzerrung bei img_type=1."""
+        if self.cap is None:
+            return None
+        ok, img = self.cap.read()
+        if not ok:
+            return None
+        if img_type == 1:
+            return cv2.undistort(img, self.cameraMatrix, self.distCoeffs, None)
         return img
-    
-    pass
 
-video = Cam_dev()
+
+video = Cam_dev(scan=False)

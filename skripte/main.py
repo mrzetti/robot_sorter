@@ -1,23 +1,20 @@
+import argparse
 import sys
 import os
 import time
 import datetime
 import threading
+from contextlib import closing
 import cv2
 import numpy as np
 import psycopg2
-from Cam_dev import Cam_dev
-from db_config import DB_PASSWORD
+from Cam_dev import Cam_dev, video
+from db_config import connect_postgres
+from pydexarm import Dexarm
 
 # ===============================================================================
 # KONFIGURATION
 # ===============================================================================
-
-# PostgreSQL
-DB_HOST = os.getenv("PGHOST", "localhost")
-DB_PORT = os.getenv("PGPORT", "5431")
-DB_NAME = os.getenv("PGDATABASE", "robosim")
-DB_USER = os.getenv("PGUSER", "postgres")
 
 # DB Polling
 DB_POLL_INTERVAL = 2
@@ -97,10 +94,6 @@ except Exception as e:
     YOLO_AVAILABLE = False
     print(f"[WARNUNG] YOLO nicht verfuegbar: {e}")
 
-from Cam_dev import *
-from Serial_tool import *
-from pydexarm import Dexarm
-
 # ===============================================================================
 # GLOBALS
 # ===============================================================================
@@ -118,11 +111,8 @@ dexarm2 = None  # COM4 - Sortierarm
 # ===============================================================================
 def connectsql():
     try:
-        return psycopg2.connect(
-            host=DB_HOST, port=DB_PORT, dbname=DB_NAME,
-            user=DB_USER, password=DB_PASSWORD, connect_timeout=5
-        )
-    except Exception as e:
+        return connect_postgres()
+    except psycopg2.Error as e:
         print(f"[DB] Verbindung fehlgeschlagen: {e}")
         return None
 
@@ -131,24 +121,21 @@ def init_db():
     conn = connectsql()
     if not conn:
         raise RuntimeError("Keine Verbindung zur RoboSim-Datenbank")
-    cur = conn.cursor()
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS container_order (
-            id SERIAL PRIMARY KEY,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            red INTEGER, green INTEGER, blue INTEGER, yellow INTEGER
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS commands (
-            command VARCHAR(255),
-            completed BOOLEAN DEFAULT FALSE,
-            time VARCHAR(50)
-        )
-    """)
-    conn.commit()
-    cur.close()
-    conn.close()
+    with closing(conn), conn, conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS container_order (
+                id SERIAL PRIMARY KEY,
+                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                red INTEGER, green INTEGER, blue INTEGER, yellow INTEGER
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS commands (
+                command VARCHAR(255),
+                completed BOOLEAN DEFAULT FALSE,
+                time VARCHAR(50)
+            )
+        """)
     print("[DB] Tabellen bereit")
 
 
@@ -408,15 +395,12 @@ def capture_grid_image():
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     image_path = os.path.join(GRID_IMAGE_DIR, f"{timestamp}.jpg")
 
-    cam = Cam_dev()
-    cam.open(GRID_CAMERA_INDEX, GRID_CAMERA_WIDTH, GRID_CAMERA_HEIGHT)
-
-    if not cam.status:
-        print("[GRID] Kein Bild von Grid-Kamera erhalten")
-        return None, None
-
-    frame = cam.get_img(1)
-    cam.close()
+    cam = Cam_dev(scan=False)
+    try:
+        cam.open(GRID_CAMERA_INDEX, GRID_CAMERA_WIDTH, GRID_CAMERA_HEIGHT)
+        frame = cam.get_img(1) if cam.status else None
+    finally:
+        cam.close()
 
     if frame is None:
         print("[GRID] Kein Bild von Grid-Kamera erhalten")
@@ -735,7 +719,12 @@ def wait_for_cube():
     start = time.time()
     last_color, stable = None, 0
     while status and time.time() - start < BAND_TIMEOUT_S:
-        color, pixels, right_x = detect_cube_in_roi(video.get_img(0))
+        frame = video.get_img(0)
+        if frame is None:
+            last_color, stable = None, 0
+            time.sleep(0.05)
+            continue
+        color, pixels, right_x = detect_cube_in_roi(frame)
         stable = stable + 1 if color and color == last_color else (1 if color else 0)
         last_color = color
         if stable >= BAND_STABLE_FRAMES:
@@ -813,37 +802,35 @@ def cleanup():
     status = False
     time.sleep(0.5)
 
-    try:
-        dexarm2.air_picker_stop()
-    except:
-        pass
-    try:
-        dexarm2.move_to(0, 303, 60, -250)
-    except:
-        pass
-    try:
-        dexarm.conveyor_belt_stop()
-    except:
-        pass
-    try:
-        video.close()
-    except:
-        pass
+    actions = [video.close]
+    if dexarm is not None:
+        actions.extend((dexarm.conveyor_belt_stop, dexarm.close))
+    if dexarm2 is not None:
+        actions.extend((dexarm2.air_picker_stop, lambda: dexarm2.move_to(0, 303, 60, -250), dexarm2.close))
+    for action in actions:
+        try:
+            action()
+        except Exception as error:
+            print(f"[WARNUNG] Aufräumen fehlgeschlagen: {error}")
 
-    cv2.destroyAllWindows()
     print("[INFO] Beendet.")
 
 
 # ===============================================================================
 # MAIN
 # ===============================================================================
-def main():
+def main(stop_requested=None):
     global dexarm, dexarm2, _yolo_model
+
+    if stop_requested is None:
+        stop_requested = threading.Event()
 
     print("=" * 70)
     print(" RoboSim - Vereinigtes Steuerungsskript")
     print("=" * 70)
 
+    if stop_requested.is_set():
+        return
     if not YOLO_AVAILABLE:
         raise RuntimeError("Ultralytics und PyTorch werden für die Zielbehälter-Erkennung benötigt.")
     if not os.path.isfile(YOLO_WEIGHTS):
@@ -857,11 +844,15 @@ def main():
     print("\n[INIT] Datenbank...")
     init_db()
 
+    if stop_requested.is_set():
+        return
     print("[INIT] HSV-Kamera (Source 0)...")
     video.open(0, 640, 480)
     if not video.status:
         raise RuntimeError("Bandkamera (Source 0) konnte nicht geöffnet werden.")
 
+    if stop_requested.is_set():
+        return
     print("[INIT] Roboterarme...")
     dexarm = Dexarm(port="COM3")
     dexarm2 = Dexarm(port="COM4")
@@ -869,11 +860,13 @@ def main():
     print("[INIT] Startposition...")
     dexarm2.move_to(0, 330, 60, -250)
     dexarm.move_to(0, 315, 80, 0)
-    time.sleep(0.1)
+    if stop_requested.wait(0.1):
+        return
 
     print("[INIT] Starte YOLO...")
     threading.Thread(target=yolo_thread, daemon=True).start()
-    time.sleep(3)
+    if stop_requested.wait(3):
+        return
     print("[INIT] YOLO laeuft")
 
     print("[INIT] Grid-Snapshot (Initialzustand)...")
@@ -882,8 +875,10 @@ def main():
     print(f"\n[SYSTEM] Bereit - warte auf Feld_X Befehle aus der Datenbank...")
     print(f"[SYSTEM] Polling-Intervall: {DB_POLL_INTERVAL}s\n")
 
-    while status:
+    while not stop_requested.is_set():
         command, time_val = fetch_next_field_command()
+        if stop_requested.is_set():
+            break
 
         if command is not None:
             print(f"[DB] Neuer Befehl empfangen: {command}")
@@ -896,20 +891,31 @@ def main():
                 traceback.print_exc()
             print("[DB] Polling wieder aktiv.\n")
         else:
-            time.sleep(DB_POLL_INTERVAL)
+            stop_requested.wait(DB_POLL_INTERVAL)
 
-    cleanup()
+
+def stop_when_stdin_closes(stop_requested):
+    # Avoid a buffered stdin lock at exit if the controller fails before Stop.
+    os.read(sys.stdin.fileno(), 1)
+    stop_requested.set()
+    print("[SYSTEM] Stopp angefordert. Laufender Auftrag wird beendet.")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--stop-on-stdin-close", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    stop_requested = threading.Event()
+    if args.stop_on_stdin_close:
+        threading.Thread(target=stop_when_stdin_closes, args=(stop_requested,), daemon=True).start()
     try:
-        main()
+        main(stop_requested)
     except KeyboardInterrupt:
         print("\n[WARNUNG] Abbruch durch Benutzer")
-        cleanup()
     except Exception as e:
         print(f"\n[FEHLER] {e}")
         import traceback
         traceback.print_exc()
-        cleanup()
         sys.exit(1)
+    finally:
+        cleanup()
