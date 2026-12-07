@@ -23,8 +23,8 @@ Der Schnelltest verwendet das mitgelieferte Warmlicht-Modell und ein vorhandenes
    .\.venv\Scripts\python.exe -m pip install -r requirements-robot.txt
    ```
 
-2. Das **Zielbehälter-Modell** (`D:\train4\weights\best.pt` auf dem bisherigen Anlagen-PC) auf den Laptop kopieren. Für einen abweichenden Speicherort vor dem Start `ROBOSIM_YOLO_WEIGHTS` setzen. Das mitgelieferte Warmlicht-Modell erkennt Würfel und ist hierfür ungeeignet.
-3. Die PostgreSQL-Verbindung einrichten. Standard: `localhost:5431`, Datenbank `robosim`, Benutzer `postgres`. Falls die Datenbank auf dem Anlagen-PC bleibt, dessen erreichbaren Host mit `PGHOST` setzen. Bei Bedarf `PGPORT`, `PGDATABASE` und `PGUSER` setzen. Das Passwort in `skripte/db_config.local.json` hinterlegen (Format siehe unten).
+2. Die bestehende Steuerung erwartet ein **Zielbehälter-Modell** mit `container_*`-Klassen. `D:\train4\weights\best.pt` ist der im Skript hinterlegte Standardpfad; das zugehörige Modell liegt nicht im Repository. Wenn ein kompatibles Modell vorliegt, dessen Pfad in `ROBOSIM_YOLO_WEIGHTS` setzen. Die mitgelieferten Pilotmodelle erkennen Würfel (`cube_*`).
+3. Die PostgreSQL-Verbindung einrichten. Standard: `localhost:5431`, Datenbank `robosim`, Benutzer `postgres`. Läuft PostgreSQL auf einem anderen Rechner, dessen erreichbaren Host mit `PGHOST` setzen. Bei Bedarf `PGPORT`, `PGDATABASE` und `PGUSER` setzen. Das Passwort in `skripte/db_config.local.json` hinterlegen (Format siehe unten).
 4. Im Geräte-Manager die Anschlüsse prüfen: Hauptarm mit Förderband `COM3`, Sortierarm `COM4`. Die Kameraindizes sind `0` fürs Band, `1` für die Zielbehälter und `2` fürs Spielfeld. Falls Windows die Geräte anders zuordnet, die Einträge in `skripte/main.py` vor dem Start anpassen.
 5. Bei freier Anlage die Steuerung starten. Sie bewegt beide Arme beim Start und verarbeitet anschließend offene `Feld_X`-Aufträge aus der Datenbank:
 
@@ -108,7 +108,7 @@ Der Pilotlauf mit Warmlicht nutzte 11 Originale und 22 Varianten. Bei der festge
 
 ## Anschluss an die Uni-Anlage
 
-In [main.py](skripte/main.py) erkennt YOLO die **Zielbehälter** für den Sortierarm. Die vorhandenen Würfelpfade nutzen HSV-Farbschwellen am Band und im festen 3×4-Spielfeld. Das neue Modell liefert Klassen `cube_red`, `cube_yellow`, `cube_green` und `cube_blue` samt Masken in Bildkoordinaten. Es ergänzt die vorhandene Erkennung dort, wo künftig lose Würfel aufgenommen werden.
+In [main.py](skripte/main.py) erkennt YOLO die **Zielbehälter** für den Sortierarm. Die vorhandenen Würfelpfade nutzen HSV-Farbschwellen am Band und im festen 3×4-Spielfeld. Das neue Modell liefert Klassen `cube_red`, `cube_yellow`, `cube_green` und `cube_blue` samt Masken in Bildkoordinaten. Es ist noch nicht mit der Greifsteuerung für lose Würfel verbunden.
 
 Für die Integration zunächst Kamerabild, Erkennungen und berechnete Greifpunkte ohne Armbewegung vergleichen. Für die Umrechnung in Roboterkoordinaten die Kamera in ihrer endgültigen Position kalibrieren. Wird auf dem zugeschnittenen Bild erkannt und auf dem vollen Bild kalibriert, muss der Versatz des Ausschnitts vor der Umrechnung addiert werden. Die Maske umfasst auch sichtbare Seitenflächen. Ein Greifpunkt für den Sauger muss auf einer freien, ebenen Oberseite liegen und an der Uni-Anlage geprüft werden.
 
@@ -135,4 +135,4 @@ Die Anschlüsse, Kameranummern und lokalen Datenbankparameter der Uni-Anlage sin
 
 `external_db` wird nur für die externe Datenbank in `robot_gleitschiene.py` benötigt. Für die Dataset-Werkzeuge wird die Uni-Steuerung nicht gestartet.
 
-Die Aufnahmebilder, bestätigten Labels und das Warmlicht-Referenzgewicht sind im Repository. Virtuelle Umgebung, weitere Modellgewichte und generierte YOLO-Exporte bleiben lokal. Neue Exporte lassen sich mit `vision/dataset.py` erstellen.
+Die Aufnahmebilder, bestätigten Labels und die besten Gewichte der vier Würfel-Pilotläufe (`training/*/weights/best.pt`) sind im Repository. Virtuelle Umgebung, heruntergeladene Startgewichte, `last.pt` und generierte YOLO-Exporte bleiben lokal. Neue Exporte lassen sich mit `vision/dataset.py` erstellen.
