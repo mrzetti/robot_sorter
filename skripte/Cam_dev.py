@@ -83,8 +83,12 @@ class Cam_dev():
         if not ok:
             return None
         if img_type == 1:
-            return cv2.undistort(img, self.cameraMatrix, self.distCoeffs, None)
+            return self.undistort(img)
         return img
+
+    @classmethod
+    def undistort(cls, img):
+        return cv2.undistort(img, cls.cameraMatrix, cls.distCoeffs, None)
 
 
 video = Cam_dev(scan=False)

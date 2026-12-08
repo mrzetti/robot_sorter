@@ -12,7 +12,7 @@ try:
 except FileNotFoundError:
     _config = {}
 
-DB_PASSWORD = _config.get("postgres_password")
+DB_PASSWORD = _config.get("postgres_password", os.getenv("PGPASSWORD", "password"))
 DB_HOST = os.getenv("PGHOST", "localhost")
 DB_PORT = os.getenv("PGPORT", "5431")
 DB_NAME = os.getenv("PGDATABASE", "robosim")

@@ -13,18 +13,26 @@ Falls die Umgebung vom letzten Test noch auf dem Anlagen-PC liegt, lässt sich d
 ```
 
 - **Würfelvorschau** zeigt das Kamerabild mit Masken. Index **1** war beim Test die richtige Kamera. Die Einstellung gilt nur für die Vorschau. Beenden mit **Stopp** oder `q` im Kamerafenster.
-- **Datenbank prüfen** testet Host, Port und Anmeldung an der RoboSim-Datenbank. Der Test ändert keine Tabellen und öffnet keine Geräte. Beim letzten Lauf wurde die Verbindung zu `localhost:5431` abgelehnt. Auf dem Anlagen-PC in PowerShell mit `Get-Service *postgres*` den Dienststatus prüfen. Den tatsächlich konfigurierten Host und Port der bestehenden RoboSim-Datenbank in der Oberfläche eintragen; mit `Test-NetConnection localhost -Port 5431` lässt sich der bisherige Endpunkt prüfen.
+- **Datenbankmodus** wählt zwischen der bestehenden RoboSim-Datenbank (**PostgreSQL**, Standard) und **SQLite (lokal)** ohne Docker oder Datenbankdienst.
+- **Datenbank prüfen** testet bei PostgreSQL Host, Port und Anmeldung und bei SQLite, ob die Datei und ihre Tabellen lesbar sind. Der Test ist schreibgeschützt und öffnet keine Geräte. Falls PostgreSQL die Verbindung zu `localhost:5431` ablehnt, in PowerShell mit `Get-Service *postgres*` den Dienststatus prüfen. Den tatsächlichen Host und Port der bestehenden RoboSim-Datenbank in der Oberfläche eintragen; mit `Test-NetConnection localhost -Port 5431` lässt sich der bisherige Endpunkt prüfen.
 - **Steuerung starten** startet die vorhandene Anlagensteuerung nach Bestätigung. Sie bewegt die Arme beim Start. **Stopp** lässt einen begonnenen Auftrag fertiglaufen und beendet dann die Steuerung; er ersetzt den Not-Aus der Anlage nicht.
+- Während die Steuerung läuft, zeigt das Teststand-Fenster drei Livebilder: den **Förderband**-Messbereich mit erkanntem Würfel, die **Zielbehälter** mit YOLO-Erkennungsrahmen und das **Spielfeld** mit Feldrahmen und erkannten Farben. Gelbe Zielbehälter-Rahmen dienen nur der Vorschau; grüne erfüllen die Konfidenz- und Größenfilter der Steuerung.
 
 Der letzte Prüfstandslauf steht in [`cmd output.txt`](cmd%20output.txt). Python 3.11 und die Paketinstallation funktionierten. `yolo.exe` erkannte vier Farben auf dem Prüffoto und Würfel im Livebild von Kamera 1. Die `KeyboardInterrupt`-Meldungen kamen vom Abbruch mit Strg+C. Der ungenutzte `yaml`-Import wurde entfernt. Der letzte Start erreichte die Datenbankprüfung und brach dort ab, bevor die Arme initialisiert wurden.
 
 ### Anlagensteuerung einrichten
 
 1. Die Steuerung benötigt ein **Zielbehälter-Modell** mit `container_*`-Klassen. Standard ist `D:\train4\weights\best.pt`. Bei einem anderen Speicherort den Pfad im Feld **Zielbehälter-Modell** eintragen oder `ROBOSIM_YOLO_WEIGHTS` setzen. Ein relativer Pfad beginnt im Projektordner. Die mitgelieferten `cube_*`-Pilotmodelle sind für die separate Würfelvorschau.
-2. PostgreSQL-Standardwerte: `localhost:5431`, Datenbank `robosim`, Benutzer `postgres`. Falls nötig `PGDATABASE` und `PGUSER` vor dem Öffnen der Oberfläche setzen. Das Passwort lokal in `skripte/db_config.local.json` hinterlegen (Format siehe unten).
+2. Für PostgreSQL gelten die Standardwerte `localhost:5431`, Datenbank `robosim`, Benutzer `postgres`, Passwort `password`. Falls nötig `PGDATABASE` und `PGUSER` vor dem Öffnen der Oberfläche setzen. Ein anderes Passwort kann über `PGPASSWORD` oder in `skripte/db_config.local.json` (hat Vorrang) hinterlegt werden. Aufträge wie gewohnt über die RoboSim-Oberfläche auslösen.
 3. Im Geräte-Manager die Anschlüsse prüfen: Hauptarm mit Förderband `COM3`, Sortierarm `COM4`. Die Steuerung verwendet Index `0` fürs Band, `1` für die Zielbehälter und `2` fürs Spielfeld. Falls Windows die Geräte anders zuordnet, die Einträge in `skripte/main.py` vor dem Start anpassen.
 
-Aufträge wie gewohnt über die Anlagenoberfläche auslösen. Für das separate Skript `robot_gleitschiene.py` wird zusätzlich `pymssql` benötigt.
+Für das separate Skript `robot_gleitschiene.py` wird zusätzlich `pymssql` benötigt.
+
+### Sortieren mit SQLite
+
+Im **Datenbankmodus** **SQLite (lokal)** auswählen. Das Dateifeld kann leer bleiben: Auf Windows landen die Daten in `%LOCALAPPDATA%\RobotSorter\robosim.sqlite3` und die Spielfeldbilder in `%LOCALAPPDATA%\RobotSorter\grid`. Ein eigener relativer Datenbankpfad beginnt im Projektordner. Die Datei wird durch **Auftrag einreihen** oder **Steuerung starten** angelegt; vorher meldet **Datenbank prüfen**, dass sie noch fehlt.
+
+In der Teststand-Oberfläche `Feld_1` bis `Feld_12` auswählen und **Auftrag einreihen** klicken. Das geht vor dem Start oder während die Steuerung läuft. Offene Aufträge bleiben beim Beenden gespeichert und werden beim nächsten Start abgearbeitet. SQLite hat eine eigene Warteschlange: Die bisherige PostgreSQL-basierte RoboSim-Oberfläche, ihre Aufträge und ihre Daten sind nicht mit der lokalen Datei verbunden.
 
 ### Alternativ in CMD
 
@@ -32,7 +40,7 @@ Im Projektordner die nach `Start-Teststand.cmd` eingerichtete Umgebung verwenden
 
 ```bat
 set "ROBOT_PY=%LOCALAPPDATA%\RobotSorter\venv\Scripts\python.exe"
-"%ROBOT_PY%" skripte\db_config.py
+"%ROBOT_PY%" skripte\sorter_db.py
 "%ROBOT_PY%" vision\preview.py --camera 1
 ```
 
@@ -43,6 +51,8 @@ Für einen Test ohne Kamera und ohne Anlagensteuerung:
 ```
 
 Für den direkten Start der Steuerung `"%ROBOT_PY%" skripte\main.py` verwenden. Wenn der Standardpfad der Anlagenoberfläche auf dem PC fehlt, lässt sich der Zielordner der Spielfeldbilder vor dem Start mit `set "ROBOSIM_GRID_IMAGE_DIR=runs\grid"` auf den Projektordner umstellen.
+
+In CMD mit `set "ROBOSIM_DB_BACKEND=sqlite"` den Standard für die Datenbankprüfung, die Steuerung und die Teststand-Oberfläche auf SQLite umstellen. Optional mit `ROBOSIM_SQLITE_PATH` einen anderen Dateipfad angeben.
 
 ## Fotos machen und beschriften
 

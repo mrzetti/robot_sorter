@@ -4,13 +4,15 @@ import os
 import time
 import datetime
 import threading
-from contextlib import closing
 import cv2
 import numpy as np
-import psycopg2
 from Cam_dev import Cam_dev, video
-from db_config import connect_postgres
+from camera_frames import CameraStream, FramePublisher
 from pydexarm import Dexarm
+from sorter_db import (
+    APP_DATA_DIR, SQLITE, fetch_grid_color, fetch_next_field_command, init_db,
+    insert_command, mark_command_completed, save_container_order, write_cube_init,
+)
 
 # ===============================================================================
 # KONFIGURATION
@@ -40,6 +42,7 @@ PRESCAN_E_STEP = 50
 
 # YOLO Erkennungs-Toleranzen
 YOLO_MIN_CONF = 0.85
+YOLO_PREVIEW_MIN_CONF = 0.40
 YOLO_MIN_AREA = 3000
 YOLO_MAX_AGE = 2.5
 YOLO_HISTORY_SIZE = 40
@@ -58,11 +61,15 @@ GRID_CAMERA_WIDTH = 800
 GRID_CAMERA_HEIGHT = 600
 GRID_TILE_W = 200
 GRID_TILE_H = 200
-GRID_IMAGE_DIR = os.getenv("ROBOSIM_GRID_IMAGE_DIR", r"C:\Users\robosim\Models\RoboSim_LNDTv42_42_6\images")
+GRID_IMAGE_DIR = os.getenv(
+    "ROBOSIM_GRID_IMAGE_DIR",
+    str(APP_DATA_DIR / "grid") if SQLITE else r"C:\Users\robosim\Models\RoboSim_LNDTv42_42_6\images",
+)
 
 # Wuerfel-Erkennung am Bandende (Quelle 0, 640x480)
 # Der Wuerfel faehrt im Bild von links nach rechts.
 # BAND_ROI_X1 legt die Stoppposition fest: groesser = Band stoppt spaeter.
+BAND_CAMERA_INDEX = 0
 BAND_ROI_X1 = 600
 BAND_ROI_X2 = 640
 BAND_ROI_Y1 = 0
@@ -101,136 +108,16 @@ status = True
 yolo_detections = []
 yolo_lock = threading.Lock()
 _yolo_model = None
+frame_publisher = None
+band_stream = None
+grid_stream = None
 
 dexarm = None   # COM3 - Hauptarm + Foerderband
 dexarm2 = None  # COM4 - Sortierarm
 
 
-# ===============================================================================
-# DATENBANK
-# ===============================================================================
-def connectsql():
-    try:
-        return connect_postgres()
-    except psycopg2.Error as e:
-        print(f"[DB] Verbindung fehlgeschlagen: {e}")
-        return None
-
-
-def init_db():
-    conn = connectsql()
-    if not conn:
-        raise RuntimeError("Keine Verbindung zur RoboSim-Datenbank")
-    with closing(conn), conn, conn.cursor() as cur:
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS container_order (
-                id SERIAL PRIMARY KEY,
-                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                red INTEGER, green INTEGER, blue INTEGER, yellow INTEGER
-            )
-        """)
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS commands (
-                command VARCHAR(255),
-                completed BOOLEAN DEFAULT FALSE,
-                time VARCHAR(50)
-            )
-        """)
-    print("[DB] Tabellen bereit")
-
-
-def insert_command(command):
-    conn = connectsql()
-    if not conn:
-        return
-    try:
-        with conn, conn.cursor() as cur:
-            sql = 'INSERT INTO commands (command, completed, "time") VALUES (%s, %s, NOW())'
-            cur.execute(sql, (command, False))
-        print(f"[DB] Command eingefuegt: {command}")
-    except Exception as e:
-        print(f"[DB] INSERT Fehler: {e}")
-    finally:
-        conn.close()
-
-
 def save_drop_command(position_nr):
     insert_command(f"wuerfel einsortiert_{position_nr}")
-
-
-def save_container_order(order_dict):
-    conn = connectsql()
-    if not conn:
-        return
-    cur = conn.cursor()
-    cur.execute(
-        "INSERT INTO container_order (red, green, blue, yellow) VALUES (%s, %s, %s, %s)",
-        (order_dict.get("red"), order_dict.get("green"),
-         order_dict.get("blue"), order_dict.get("yellow"))
-    )
-    conn.commit()
-    cur.close()
-    conn.close()
-    print(f"[DB] Container-Reihenfolge gespeichert: {order_dict}")
-
-
-def fetch_next_field_command():
-    conn = connectsql()
-    if not conn:
-        return None, None
-    try:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT command, "time" FROM commands
-                WHERE command ~ '^Feld_[0-9]+$'
-                  AND completed = FALSE
-                ORDER BY "time" ASC
-                LIMIT 1
-            """)
-            row = cur.fetchone()
-            if row:
-                return row[0], row[1]
-        return None, None
-    except Exception as e:
-        print(f"[DB] Poll-Fehler: {e}")
-        return None, None
-    finally:
-        conn.close()
-
-
-def mark_command_completed(command, time_val):
-    conn = connectsql()
-    if not conn:
-        return
-    try:
-        with conn, conn.cursor() as cur:
-            cur.execute("""
-                UPDATE commands SET completed = TRUE
-                WHERE command = %s AND "time" = %s AND completed = FALSE
-            """, (command, time_val))
-        print(f"[DB] Command '{command}' als erledigt markiert")
-    except Exception as e:
-        print(f"[DB] UPDATE Fehler: {e}")
-    finally:
-        conn.close()
-
-
-def fetch_grid_color(feld):
-    """Farbe des Felds aus cube_init. None, wenn sie nicht lesbar ist."""
-    conn = connectsql()
-    if not conn:
-        return None
-    try:
-        with conn.cursor() as cur:
-            cur.execute('SELECT "Würfel" FROM public.cube_init WHERE "Feld" = %s',
-                        (int(feld.replace("Feld_", "")),))
-            row = cur.fetchone()
-            return row[0] if row else None
-    except Exception as e:
-        print(f"[DB] cube_init Lesefehler: {e}")
-        return None
-    finally:
-        conn.close()
 
 
 # ===============================================================================
@@ -347,34 +234,63 @@ def _norm_offset_xy(box_xywh, w, h):
     return x, y
 
 
+def draw_box(image, bounds, label, color=(70, 235, 70)):
+    x1, y1, x2, y2 = map(int, bounds)
+    cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    (width, height), _ = cv2.getTextSize(label, font, 0.65, 2)
+    x = max(0, min(x1, image.shape[1] - width - 3))
+    y = max(height + 3, y1 - 4)
+    cv2.putText(image, label, (x, y), font, 0.65, (0, 0, 0), 4, cv2.LINE_AA)
+    cv2.putText(image, label, (x, y), font, 0.65, color, 2, cv2.LINE_AA)
+
+
+def draw_container_feed(frame, boxes):
+    image = frame.copy()
+    for bounds, name, conf, accepted in boxes:
+        color = (70, 235, 70) if accepted else (0, 220, 255)
+        draw_box(image, bounds, f"{name.removeprefix('container_')} {conf:.0%}", color)
+    return image
+
+
 def yolo_thread():
     global yolo_detections
     print(f"[YOLO] Starte Stream von Source {YOLO_SOURCE}")
 
     for r in _yolo_model.predict(
         source=YOLO_SOURCE, stream=True, show=False,
-        conf=0.84, iou=0.9, verbose=False
+        conf=YOLO_PREVIEW_MIN_CONF if frame_publisher is not None else 0.84, iou=0.9, verbose=False,
     ):
         if not status:
             break
         h, w = r.orig_shape
         now = time.time()
         frame_detections = []
+        boxes = []
         for box in r.boxes:
             name = r.names[int(box.cls[0])]
+            if "container" not in name:
+                continue
             conf = float(box.conf[0].item())
             xyxy = box.xyxy[0].tolist()
             bw = xyxy[2] - xyxy[0]
             bh = xyxy[3] - xyxy[1]
             area = float(bw * bh)
-            if "container" in name and conf >= YOLO_MIN_CONF and area >= YOLO_MIN_AREA:
+            accepted = conf >= YOLO_MIN_CONF and area >= YOLO_MIN_AREA
+            if accepted:
                 x_off, y_off = _norm_offset_xy(box.xywh[0], w, h)
                 x_off = -x_off
                 frame_detections.append((now, name, x_off, y_off, conf))
+            if frame_publisher is not None:
+                boxes.append((xyxy, name, conf, accepted))
         with yolo_lock:
             yolo_detections.extend(frame_detections)
             if len(yolo_detections) > YOLO_HISTORY_SIZE:
                 yolo_detections = yolo_detections[-YOLO_HISTORY_SIZE:]
+        if frame_publisher is not None:
+            frame_publisher.publish(
+                b"container", r.orig_img, lambda frame, boxes=boxes: draw_container_feed(frame, boxes),
+            )
 
 
 # ===============================================================================
@@ -395,12 +311,16 @@ def capture_grid_image():
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     image_path = os.path.join(GRID_IMAGE_DIR, f"{timestamp}.jpg")
 
-    cam = Cam_dev(scan=False)
-    try:
-        cam.open(GRID_CAMERA_INDEX, GRID_CAMERA_WIDTH, GRID_CAMERA_HEIGHT)
-        frame = cam.get_img(1) if cam.status else None
-    finally:
-        cam.close()
+    if grid_stream is not None:
+        _, raw = grid_stream.read_new(timeout=2)
+        frame = Cam_dev.undistort(raw) if raw is not None else None
+    else:
+        cam = Cam_dev(scan=False)
+        try:
+            cam.open(GRID_CAMERA_INDEX, GRID_CAMERA_WIDTH, GRID_CAMERA_HEIGHT)
+            frame = cam.get_img(1) if cam.status else None
+        finally:
+            cam.close()
 
     if frame is None:
         print("[GRID] Kein Bild von Grid-Kamera erhalten")
@@ -453,30 +373,17 @@ def process_grid_image(image):
     return results
 
 
-def write_cube_init(results):
-    conn = connectsql()
-    if not conn:
-        return
-    try:
-        with conn.cursor() as cur:
-            cur.execute("DROP TABLE IF EXISTS public.cube_init")
-            cur.execute("""
-                CREATE TABLE public.cube_init (
-                    "Würfel" VARCHAR(20),
-                    "Feld"   INTEGER
-                )
-            """)
-            for r in results:
-                cur.execute(
-                    'INSERT INTO public.cube_init ("Würfel", "Feld") VALUES (%s, %s)',
-                    (r["Wuerfel"], r["Feld"]),
-                )
-        conn.commit()
-        print(f"[GRID] cube_init geschrieben ({len(results)} Zeilen)")
-    except Exception as e:
-        print(f"[GRID] DB-Fehler: {e}")
-    finally:
-        conn.close()
+def draw_grid_feed(frame):
+    image = Cam_dev.undistort(frame)
+    columns = image.shape[1] // GRID_TILE_W
+    for index, result in enumerate(process_grid_image(image)):
+        row, col = divmod(index, columns)
+        x, y = col * GRID_TILE_W, row * GRID_TILE_H
+        bounds = (x, y, x + GRID_TILE_W - 1, y + GRID_TILE_H - 1)
+        color = result["Wuerfel"]
+        line_color = (170, 170, 170) if color == "leer" else (70, 235, 70)
+        draw_box(image, bounds, f'{result["Feld"]}: {color.replace("ü", "ue")}', line_color)
+    return image
 
 
 def update_grid_snapshot():
@@ -486,7 +393,6 @@ def update_grid_snapshot():
             return
         results = process_grid_image(frame)
         write_cube_init(results)
-        insert_command("update cube_init")
         print("[GRID] Grid-Snapshot aktualisiert")
     except Exception as e:
         print(f"[GRID] Fehler: {e}")
@@ -683,53 +589,77 @@ def handle_cube(color):
 # WUERFEL-FARBE AM FOERDERBAND ERKENNEN
 # ===============================================================================
 def largest_blob(mask):
-    """Groesste zusammenhaengende Flaeche und ihre rechte Kante im Messbereich."""
+    """Groesste zusammenhaengende Flaeche und ihr Rahmen im Messbereich."""
     count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
     if count <= 1:
-        return 0, 0
+        return 0, None
     idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    right = int(stats[idx, cv2.CC_STAT_LEFT] + stats[idx, cv2.CC_STAT_WIDTH])
-    return int(stats[idx, cv2.CC_STAT_AREA]), right
+    x, y, width, height, area = map(int, stats[idx])
+    return area, (x, y, x + width, y + height)
 
 
 def detect_cube_in_roi(img):
-    """Liefert (Farbe, Pixel, rechte Kante im Bild) des groessten Wuerfels im Messbereich."""
+    """Liefert (Farbe, Pixel, Rahmen im Bild) des groessten Wuerfels im Messbereich."""
     hsv = cv2.medianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), 5)
     roi = hsv[BAND_ROI_Y1:BAND_ROI_Y2, BAND_ROI_X1:BAND_ROI_X2]
-    best_color, best_pixels, best_right = None, 0, 0
+    if not roi.size:
+        return None, 0, None
+    best_color, best_pixels, best_box = None, 0, None
     for color, cfg in BAND_COLORS.items():
         mask = np.zeros(roi.shape[:2], np.uint8)
         for h_min, h_max in cfg["h"]:
             part = cv2.inRange(roi, (h_min, cfg["s_min"], cfg["v_min"]), (h_max, 255, 255))
             mask = cv2.bitwise_or(mask, part)
-        pixels, right = largest_blob(mask)
+        pixels, bounds = largest_blob(mask)
         if pixels > best_pixels:
-            best_color, best_pixels, best_right = color, pixels, right
+            best_color, best_pixels, best_box = color, pixels, bounds
     if best_pixels < BAND_MIN_PIXELS:
-        return None, best_pixels, 0
-    return best_color, best_pixels, BAND_ROI_X1 + best_right
+        return None, best_pixels, None
+    x1, y1, x2, y2 = best_box
+    return best_color, best_pixels, (
+        x1 + BAND_ROI_X1, y1 + BAND_ROI_Y1, x2 + BAND_ROI_X1, y2 + BAND_ROI_Y1,
+    )
+
+
+def draw_band_feed(frame):
+    image = frame.copy()
+    roi_bounds = (BAND_ROI_X1, BAND_ROI_Y1, BAND_ROI_X2 - 1, BAND_ROI_Y2 - 1)
+    draw_box(image, roi_bounds, "Messbereich", (0, 220, 255))
+    color, _, bounds = detect_cube_in_roi(frame)
+    if color:
+        draw_box(image, bounds, color)
+    return image
 
 
 def wait_for_cube():
     """Wartet auf einen Wuerfel im Messbereich. Eine leere Palette loest nichts aus."""
     print("[BAND] Warte auf Wuerfel...")
+    frame_number = None
+
+    def read_frame():
+        nonlocal frame_number
+        if band_stream is None:
+            return video.get_img(0)
+        frame_number, frame = band_stream.read_new(frame_number)
+        return frame
+
     for _ in range(BAND_FLUSH_FRAMES):
-        video.get_img(0)
+        read_frame()
 
     start = time.time()
     last_color, stable = None, 0
     while status and time.time() - start < BAND_TIMEOUT_S:
-        frame = video.get_img(0)
+        frame = read_frame()
         if frame is None:
             last_color, stable = None, 0
             time.sleep(0.05)
             continue
-        color, pixels, right_x = detect_cube_in_roi(frame)
+        color, pixels, bounds = detect_cube_in_roi(frame)
         stable = stable + 1 if color and color == last_color else (1 if color else 0)
         last_color = color
         if stable >= BAND_STABLE_FRAMES:
             print(f"[BAND] Wuerfel erkannt: {color.upper()} ({pixels} Pixel, "
-                  f"rechte Kante x={right_x}, X1={BAND_ROI_X1})")
+                  f"rechte Kante x={bounds[2]}, X1={BAND_ROI_X1})")
             return color
         time.sleep(0.05)
     return None
@@ -738,7 +668,7 @@ def wait_for_cube():
 # ===============================================================================
 # GESAMTABLAUF FUER EIN FELD
 # ===============================================================================
-def process_field_command(feld, time_val):
+def process_field_command(feld, command_key):
     field_number = int(feld.replace("Feld_", ""))
     if field_number < 1 or field_number > 12:
         print(f"[FEHLER] Ungueltige Feldnummer: {field_number} (erlaubt: 1-12)")
@@ -753,7 +683,7 @@ def process_field_command(feld, time_val):
     print(f"[GRID] {feld}: {grid_color}")
     if grid_color == "leer":
         print(f"[FEHLER] {feld} ist laut cube_init leer, Abbruch.")
-        mark_command_completed(feld, time_val)
+        mark_command_completed(feld, command_key)
         return
     expected = GRID_TO_BAND_COLOR.get(grid_color)
 
@@ -771,7 +701,7 @@ def process_field_command(feld, time_val):
     if band_color is None:
         dexarm.conveyor_belt_stop()
         print("[FEHLER] Kein Wuerfel angekommen, Band gestoppt. Palette bitte von Hand entnehmen.")
-        mark_command_completed(feld, time_val)
+        mark_command_completed(feld, command_key)
         return
 
     color = expected or band_color
@@ -788,7 +718,7 @@ def process_field_command(feld, time_val):
     return_pallet()
 
     # Feld-Befehl als erledigt markieren
-    mark_command_completed(feld, time_val)
+    mark_command_completed(feld, command_key)
 
     print(f"\n[FERTIG] {feld} komplett abgearbeitet.\n")
 
@@ -807,6 +737,9 @@ def cleanup():
         actions.extend((dexarm.conveyor_belt_stop, dexarm.close))
     if dexarm2 is not None:
         actions.extend((dexarm2.air_picker_stop, lambda: dexarm2.move_to(0, 303, 60, -250), dexarm2.close))
+    for stream in (band_stream, grid_stream, frame_publisher):
+        if stream is not None:
+            actions.append(stream.close)
     for action in actions:
         try:
             action()
@@ -819,8 +752,8 @@ def cleanup():
 # ===============================================================================
 # MAIN
 # ===============================================================================
-def main(stop_requested=None):
-    global dexarm, dexarm2, _yolo_model
+def main(stop_requested=None, *, live_feed_port=None):
+    global dexarm, dexarm2, _yolo_model, frame_publisher, band_stream, grid_stream
 
     if stop_requested is None:
         stop_requested = threading.Event()
@@ -837,19 +770,36 @@ def main(stop_requested=None):
         raise FileNotFoundError(f"Zielbehälter-Modell fehlt: {YOLO_WEIGHTS} (ROBOSIM_YOLO_WEIGHTS)")
     print(f"[YOLO] Lade Modell: {YOLO_WEIGHTS}")
     _yolo_model = YOLO(YOLO_WEIGHTS)
+    class_names = list(_yolo_model.names.values())
+    print(f"[YOLO] Modellklassen: {', '.join(class_names)}")
     container_classes = {f"container_{color}" for color in BAND_COLORS}
-    if container_classes.isdisjoint(_yolo_model.names.values()):
-        raise ValueError("Das Modell enthält keine unterstützten Zielbehälter-Klassen (container_*).")
+    if container_classes.isdisjoint(class_names):
+        raise ValueError(
+            "Das Modell enthält keine unterstützten Zielbehälter-Klassen (container_*). "
+            "Würfelmodelle (cube_*) sind für die separate Würfelvorschau."
+        )
 
     print("\n[INIT] Datenbank...")
     init_db()
 
     if stop_requested.is_set():
         return
-    print("[INIT] HSV-Kamera (Source 0)...")
-    video.open(0, 640, 480)
-    if not video.status:
-        raise RuntimeError("Bandkamera (Source 0) konnte nicht geöffnet werden.")
+    if live_feed_port is not None:
+        try:
+            frame_publisher = FramePublisher(live_feed_port)
+        except OSError as error:
+            print(f"[KAMERA] Livebilder konnten nicht gestartet werden: {error}")
+    print(f"[INIT] HSV-Kamera (Source {BAND_CAMERA_INDEX})...")
+    if frame_publisher is not None:
+        band_stream = CameraStream(
+            BAND_CAMERA_INDEX, 640, 480, lambda frame: frame_publisher.publish(b"band", frame, draw_band_feed),
+        )
+        band_open = band_stream.wait_until_open()
+    else:
+        video.open(BAND_CAMERA_INDEX, 640, 480)
+        band_open = video.status
+    if not band_open:
+        raise RuntimeError(f"Bandkamera (Source {BAND_CAMERA_INDEX}) konnte nicht geöffnet werden.")
 
     if stop_requested.is_set():
         return
@@ -869,6 +819,14 @@ def main(stop_requested=None):
         return
     print("[INIT] YOLO laeuft")
 
+    if frame_publisher is not None:
+        grid_stream = CameraStream(
+            GRID_CAMERA_INDEX, GRID_CAMERA_WIDTH, GRID_CAMERA_HEIGHT,
+            lambda frame: frame_publisher.publish(b"grid", frame, draw_grid_feed),
+        )
+        grid_stream.wait_until_open()
+    if stop_requested.is_set():
+        return
     print("[INIT] Grid-Snapshot (Initialzustand)...")
     update_grid_snapshot()
 
@@ -876,7 +834,7 @@ def main(stop_requested=None):
     print(f"[SYSTEM] Polling-Intervall: {DB_POLL_INTERVAL}s\n")
 
     while not stop_requested.is_set():
-        command, time_val = fetch_next_field_command()
+        command, command_key = fetch_next_field_command()
         if stop_requested.is_set():
             break
 
@@ -884,8 +842,11 @@ def main(stop_requested=None):
             print(f"[DB] Neuer Befehl empfangen: {command}")
             print("[DB] Polling pausiert bis Ablauf abgeschlossen.")
             try:
-                process_field_command(command, time_val)
+                process_field_command(command, command_key)
             except Exception as e:
+                # Do not retry physical work automatically after a failed local order.
+                if SQLITE:
+                    raise
                 print(f"[FEHLER] Bei Verarbeitung von {command}: {e}")
                 import traceback
                 traceback.print_exc()
@@ -904,12 +865,13 @@ def stop_when_stdin_closes(stop_requested):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--stop-on-stdin-close", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--live-feed-port", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     stop_requested = threading.Event()
     if args.stop_on_stdin_close:
         threading.Thread(target=stop_when_stdin_closes, args=(stop_requested,), daemon=True).start()
     try:
-        main(stop_requested)
+        main(stop_requested, live_feed_port=args.live_feed_port)
     except KeyboardInterrupt:
         print("\n[WARNUNG] Abbruch durch Benutzer")
     except Exception as e:
